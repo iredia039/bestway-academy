@@ -166,46 +166,61 @@ export default function BookingForm() {
     return Object.keys(next).length === 0;
   }
 
-  // Step 1 only checks the contact details and moves on. Nothing is sent yet.
-  function submitStep1(ev) {
+  // Step 1: save the lead immediately, then show the optional child details.
+  async function submitStep1(ev) {
     ev.preventDefault();
-    if (!validateStep1()) return;
-    setServerError("");
-    track("step1_completed");
-    setStep(2);
-  }
-
-  // Step 2 is optional. Everything is sent to Formspree once, here, whether the parent
-  // adds child details or skips them.
-  async function finish(skip) {
-    if (sending) return;
+    if (sending || !validateStep1()) return;
     setServerError("");
     const phone = parsePhone(form.countryCode, form.mobile);
-    const stage = STAGES.find((s) => s.id === form.stage);
-    const childName = skip ? "" : form.childName.trim();
-    const hasChild = !skip && (childName || form.stage || form.subjects.length > 0);
 
     setSending(true);
     try {
       await sendToFormspree({
-        _subject: `New Free Assessment request: ${form.parentName.trim()}${childName ? ` (child: ${childName})` : ""}`,
+        _subject: `New lead: ${form.parentName.trim()} (Free Assessment, contact details)`,
+        funnel_step: "Step 1: contact details captured",
         parent_name: form.parentName.trim(),
         email: form.email.trim(),
         whatsapp: phone.e164 || "",
-        child_details: hasChild ? "Provided" : "Skipped",
-        child_first_name: childName,
-        school_stage: !skip && stage ? `${stage.title} (${stage.uk} | ${stage.us})` : "",
-        focus_subjects: skip ? "" : form.subjects.join(", "),
         _gotcha: form.botField,
       });
+      track("step1_completed");
+      setStep(2);
     } catch {
-      setServerError("We couldn't send your details. Check your connection and try again.");
+      setServerError("We couldn't save your details. Check your connection and try again.");
+    } finally {
       setSending(false);
-      return;
     }
-    setSending(false);
-    track(skip ? "booked_skipped_child_details" : "booked", { child_details: hasChild ? "yes" : "no" });
+  }
 
+  // Step 2 is optional. Skipping goes straight to WhatsApp.
+  async function finish(skip) {
+    if (sending) return;
+    const phone = parsePhone(form.countryCode, form.mobile);
+    const hasChildDetails = form.childName.trim() || form.stage || form.subjects.length > 0;
+
+    if (!skip && hasChildDetails) {
+      setSending(true);
+      try {
+        const stage = STAGES.find((s) => s.id === form.stage);
+        await sendToFormspree({
+          _subject: `Child details added: ${form.parentName.trim()}${form.childName.trim() ? ` (child: ${form.childName.trim()})` : ""}`,
+          funnel_step: "Step 2: child details added",
+          parent_name: form.parentName.trim(),
+          email: form.email.trim(),
+          whatsapp: phone.e164 || "",
+          child_first_name: form.childName.trim(),
+          school_stage: stage ? `${stage.title} (${stage.uk} | ${stage.us})` : "",
+          focus_subjects: form.subjects.join(", "),
+          _gotcha: form.botField,
+        });
+      } catch {
+        // The lead is already saved in Step 1, so never block the parent here.
+      } finally {
+        setSending(false);
+      }
+    }
+
+    track(skip ? "booked_skipped_child_details" : "booked", { child_details: hasChildDetails ? "yes" : "no" });
     setWaHref(`https://wa.me/${OWNER_WHATSAPP}?text=${encodeURIComponent(WA_MESSAGE)}`);
     setStep(3);
   }
@@ -259,7 +274,7 @@ export default function BookingForm() {
         <p className="text-sm font-semibold text-accent">Step 2 of 2 · Optional</p>
         <h2 className="mt-1 text-2xl font-extrabold text-navy">Tell us about your child</h2>
         <p className="mt-1 text-sm text-slate-600">
-          This helps us match the right tutor, but you can skip it.
+          Your details are saved. This helps us match the right tutor, but you can skip it.
         </p>
 
         <div className="mt-5">
@@ -326,17 +341,13 @@ export default function BookingForm() {
           </div>
         </fieldset>
 
-        {serverError && (
-          <p role="alert" className="mt-4 rounded-xl bg-red-50 p-3 text-sm font-medium text-danger">{serverError}</p>
-        )}
-
         <button
           type="button"
           onClick={() => finish(false)}
           disabled={sending}
           className="mt-6 w-full rounded-full bg-accent py-3.5 text-base font-bold text-white transition-colors hover:bg-accent-dark focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:cursor-wait disabled:opacity-70"
         >
-          {sending ? "Sending..." : "Book Now"}
+          {sending ? "Saving..." : "Book Now"}
         </button>
         <button
           type="button"
@@ -445,11 +456,16 @@ export default function BookingForm() {
         <ErrorText id="mobile-err">{errors.mobile}</ErrorText>
       </div>
 
+      {serverError && (
+        <p role="alert" className="mt-4 rounded-xl bg-red-50 p-3 text-sm font-medium text-danger">{serverError}</p>
+      )}
+
       <button
         type="submit"
-        className="mt-5 w-full rounded-full bg-accent py-3.5 text-base font-bold text-white transition-colors hover:bg-accent-dark focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
+        disabled={sending}
+        className="mt-5 w-full rounded-full bg-accent py-3.5 text-base font-bold text-white transition-colors hover:bg-accent-dark focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:cursor-wait disabled:opacity-70"
       >
-        Continue
+        {sending ? "Saving..." : "Continue"}
       </button>
       <p className="mt-3 text-center text-xs text-slate-600">
         Free. No card needed. By continuing you confirm you are the child&apos;s parent or guardian.
